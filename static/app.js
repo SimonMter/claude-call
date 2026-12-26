@@ -308,6 +308,8 @@ function done() { rec = null; $('mic').textContent = 'Speak'; $('mic').classList
 $('play').onclick = speak;
 $('mic').onclick = listen;
 $('send').onclick = send;
+$('interrupt').checked = localStorage.getItem('interrupt') !== '0';
+$('interrupt').onchange = e => localStorage.setItem('interrupt', e.target.checked ? '1' : '0');
 $('auto').checked = localStorage.getItem('auto') === '1';
 $('auto').onchange = e => localStorage.setItem('auto', e.target.checked ? '1' : '0');
 // ---- pull down to refresh ----

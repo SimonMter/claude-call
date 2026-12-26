@@ -105,6 +105,14 @@ class Speech(unittest.TestCase):
         self.assertEqual(server.text_language("OK"), "en")
 
 
+class Pauses(unittest.TestCase):
+    def test_complete_sentences(self):
+        for text in ("Run the tests.", "Soll ich das machen?", "Ja."):
+            self.assertTrue(server.complete(text), text)
+        for text in ("Run the tests and.", "Ich glaube, dass", "Well...", "Also…", "", "."):
+            self.assertFalse(server.complete(text), text)
+
+
 class Voices(unittest.TestCase):
     def test_switch_goes_between_the_favourites(self):
         saved = server.VOICE_FILE

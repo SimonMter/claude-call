@@ -962,6 +962,28 @@ class Endpointer:
         return np.concatenate(self.frames) if self.frames else np.zeros(0, "float32")
 
 
+UNFINISHED = set("und oder aber weil dass also ähm äh wenn ob der die das ein eine einen mit für von zu and or but because so um uh that if the a an with for of to".split())
+
+
+def complete(text):
+    """True if this sounds like the end of a sentence, so that there is no need to wait for more."""
+    words = re.findall(r"\w+", text.lower())
+    return bool(words) and bool(re.search(r"[^.…][.!?]$", text.strip())) and words[-1] not in UNFINISHED
+
+
+class Opus:
+    """Turns the phone's compressed sound back into 16 kHz PCM."""
+    def __init__(self):
+        import av
+        self.packet = av.Packet
+        self.codec = av.CodecContext.create("opus", "r")
+        self.codec.sample_rate, self.codec.layout = 48000, "mono"
+        self.resampler = av.AudioResampler(format="s16", layout="mono", rate=RATE)
+
+    def __call__(self, data):
+        return b"".join(out.to_ndarray().tobytes() for frame in self.codec.decode(self.packet(data)) for out in self.resampler.resample(frame))
+
+
 # ---------- web ----------
 
 @asynccontextmanager
@@ -1366,9 +1388,18 @@ def set_voice(body: Voice):
     return {"voice": save_voice(body.voice)["voice"]}
 
 
+EARLY, SHORT_PAUSE = int(0.5 * RATE / FRAME), int(float(CFG.get("SHORT_PAUSE_SECONDS", "0.9")) * RATE / FRAME)
+
+
+def whisper_on_gpu():
+    """Understanding speech ahead of time is only worth it where that is quick."""
+    whisper = _models.get("whisper")
+    return bool(whisper) and whisper.model.device == "cuda"
+
+
 @app.websocket("/audio")
 async def audio(ws: WebSocket):
-    """In: 16 kHz mono int16 PCM, or the text 'stop'. Out: JSON events, then the transcript."""
+    """In: 16 kHz mono int16 PCM, or Opus packets after the text 'opus'; the text 'stop'. Out: JSON events, then the transcript."""
     if refusal(ws) or not ws.headers.get("origin"):
         await ws.close(1008)
         return
@@ -1376,7 +1407,8 @@ async def audio(ws: WebSocket):
     try:
         if call:
             call["seen"] = time.time()
-        ep, buf, event, count = await asyncio.to_thread(Endpointer), b"", None, 0
+        ep, buf, event, count, decode, early = await asyncio.to_thread(Endpointer), b"", None, 0, bytes, None
+        guess = whisper_on_gpu()
         while event not in ("end", "nospeech"):
             msg = await ws.receive()
             if msg["type"] == "websocket.disconnect":
@@ -1384,19 +1416,32 @@ async def audio(ws: WebSocket):
             if msg.get("text") == "stop":
                 event = "end" if ep.talking else "nospeech"
                 break
-            buf += msg.get("bytes") or b""
+            if msg.get("text") == "opus":
+                decode = Opus()
+            if msg.get("bytes"):
+                buf += decode(msg["bytes"])
             while len(buf) >= FRAME * 2 and event not in ("end", "nospeech"):
                 frame = np.frombuffer(buf[:FRAME * 2], "<i2").astype("float32") / 32768
                 buf = buf[FRAME * 2:]
                 event = ep.feed(frame)
                 count += 1
+                # Understand it during the pause already. If the sentence is complete, the pause can be short.
+                if ep.quiet == 0:
+                    early = None
+                elif guess and ep.talking and not early and ep.quiet >= EARLY:
+                    early = asyncio.create_task(asyncio.to_thread(transcribe, ep.audio()))
+                if early and early.done() and event != "end" and ep.quiet >= SHORT_PAUSE and not early.exception() and complete(early.result()[0]):
+                    event = "end"
+                    await ws.send_json({"type": event})
                 if count % 32 == 0:  # about every second, so that the phone notices a dead connection
                     await ws.send_json({"type": "ack"})
                 if event:
                     await ws.send_json({"type": event})
                 if call:
                     call["seen"] = time.time()  # someone is talking, so the call is alive
-        text, language = await asyncio.to_thread(transcribe, ep.audio()) if event == "end" else ("", None)
+        text, language = "", None
+        if event == "end":
+            text, language = await (early or asyncio.to_thread(transcribe, ep.audio()))
         await ws.send_json({"type": "transcript", "text": text, "language": language})
         await ws.close()
     except (WebSocketDisconnect, RuntimeError):
