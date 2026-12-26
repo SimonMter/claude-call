@@ -20,7 +20,7 @@ async function post(path, body, seconds = 15) {
 
 function setPhase(p, text) {
   phase = p;
-  Claude3D.mode = { ringing: 'ringing', speaking: 'speaking', listening: 'listening', working: 'thinking', waiting: 'thinking', sending: 'thinking' }[p] || 'idle';
+  Claude3D.mode = { ringing: 'ringing', speaking: 'speaking', listening: 'listening', starting: 'thinking', working: 'thinking', waiting: 'thinking', sending: 'thinking' }[p] || 'idle';
   Claude3D.level = 0;
   document.body.className = p;
   if (text) status(text);
@@ -131,34 +131,75 @@ function stopMic() {
 
 async function listen() {
   stopSpeech(); stopMic();
-  const r = rec = {};
-  setPhase('listening', 'Listening…');
+  const r = rec = { sound: [], tries: 0 };
+  setPhase('starting', 'One moment…');
+  connect(r);  // at the same time as the microphone, because a slow connection needs a while
   try {
     r.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     if (rec !== r) return r.stream.getTracks().forEach(t => t.stop());
-    const ws = r.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/audio`);
-    ws.onopen = () => {
-      if (rec !== r) return;
-      r.input = micCtx.createMediaStreamSource(r.stream);
-      r.node = new AudioWorkletNode(micCtx, 'mic');
-      r.node.port.onmessage = e => ws.readyState === 1 && ws.send(e.data);
-      r.input.connect(r.node);
-      const level = meter(r.input);
-      (function loop() { if (rec === r && phase === 'listening') { Claude3D.level = level(); requestAnimationFrame(loop); } })();
+    r.input = micCtx.createMediaStreamSource(r.stream);
+    r.node = new AudioWorkletNode(micCtx, 'mic');
+    const began = Date.now();
+    // Everything is kept from the first sound on, and sent as soon as the connection is there.
+    r.node.port.onmessage = e => {
+      if (rec !== r || r.ended) return;
+      if (!r.live) {  // some phones deliver pure silence until the microphone really runs
+        if (new Int16Array(e.data).every(v => v === 0) && Date.now() - began < 1500) return;
+        r.live = true;
+        setPhase('listening', 'Listening…');
+        const level = meter(r.input);
+        (function loop() { if (rec === r && phase === 'listening') { Claude3D.level = level(); requestAnimationFrame(loop); } })();
+      }
+      // Show at once that sound arrives, without waiting for the PC to say so.
+      let loud = 0;
+      for (const v of new Int16Array(e.data)) loud = Math.max(loud, Math.abs(v));
+      r.loud = loud > 2500 ? (r.loud || 0) + 1 : 0;
+      if (r.loud === 3) status('Hearing you…');
+      r.sound.push(e.data);
+      if (r.open) r.ws.send(e.data);
     };
-    ws.onmessage = e => {
-      if (rec !== r) return;
-      const m = JSON.parse(e.data);
-      if (m.type === 'speech') status('Hearing you…');
-      if (m.type === 'end') { r.stream.getTracks().forEach(t => t.stop()); status('One moment…'); }
-      if (m.type === 'transcript') { if (m.language) language = m.language; r.done = true; stopMic(); transcript(m.text); }
-    };
-    ws.onclose = () => { if (rec === r && !r.done) { stopMic(); setPhase('idle', 'Tap Talk to try again'); } };
+    r.input.connect(r.node);
   } catch (e) {
     if (rec !== r) return;
     stopMic();
     setPhase('idle', e.name === 'NotAllowedError' ? 'Microphone access is blocked' : 'The microphone did not start');
   }
+}
+
+// Send the recording. If the connection drops or hangs, connect again and send it all once more.
+function connect(r) {
+  r.open = false;
+  const ws = r.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/audio`);
+  let watch = null;
+  const again = () => {
+    clearTimeout(watch);
+    if (rec !== r || r.ws !== ws) return;
+    ws.onopen = ws.onmessage = ws.onclose = null;
+    ws.close();
+    r.open = false;
+    if (++r.tries > 5) { stopMic(); return setPhase('idle', 'Connection problem. Tap Talk to try again'); }
+    setTimeout(() => { if (rec === r) connect(r); }, 300);
+  };
+  const expect = seconds => { clearTimeout(watch); watch = setTimeout(again, seconds * 1000); };
+  r.finish = () => { r.ended = true; r.stream?.getTracks().forEach(t => t.stop()); status('One moment…'); if (r.open) { ws.send('stop'); expect(25); } };
+  expect(8);
+  ws.onopen = () => {
+    clearTimeout(watch);
+    if (rec !== r) return ws.close();
+    for (const piece of r.sound) ws.send(piece);
+    r.open = true;
+    if (r.ended) ws.send('stop');
+    expect(r.ended ? 25 : 8);
+  };
+  ws.onmessage = e => {
+    if (rec !== r) return;
+    const m = JSON.parse(e.data);
+    if (!r.ended) expect(8);  // the server confirms every second of sound
+    if (m.type === 'speech' && !r.ended) status('Hearing you…');
+    if (m.type === 'end') { r.ended = true; r.stream?.getTracks().forEach(t => t.stop()); status('One moment…'); expect(25); }
+    if (m.type === 'transcript') { clearTimeout(watch); if (m.language) language = m.language; stopMic(); transcript(m.text); }
+  };
+  ws.onclose = again;
 }
 
 function transcript(text) {
@@ -202,7 +243,7 @@ function renderDialog() {
 }
 
 // ---- call ----
-let since = null;
+let since = null, connected = false;
 setInterval(() => {
   if (since === null || over()) return;
   const s = Math.floor((Date.now() - since) / 1000);
@@ -221,8 +262,9 @@ async function poll() {
     if (!id && next.call) id = next.call.id;
     if (!next.call || next.call.id !== id) return finish(phase === 'ringing' ? 'No longer ringing' : 'Call ended');
     if (next.call.project) $('name').textContent = next.call.project === 'Test call' ? 'Claude' : next.call.project;
-    if (ctx && since === null) { since = Date.now() - next.call.seconds * 1000; $('timer').hidden = false; }
-    if (!ctx) { if (next.call.status === 'active') return finish('Answered on another device'); }
+    if (connected && since === null) { since = Date.now() - next.call.seconds * 1000; $('timer').hidden = false; }
+    // Not before accept() is through: it would cancel the first words on a slow connection.
+    if (!connected) { if (!ctx && next.call.status === 'active') return finish('Answered on another device'); }
     else {
       if (next.call.btw) {  // a side question: ignore what the main conversation does
         next.dialog = null;
@@ -260,6 +302,7 @@ async function accept() {
   } catch (e) { return finish(e.message); }
   $('incoming').hidden = true; $('ongoing').hidden = false;
   fetch('/voice', { signal: limit(10) }).then(r => r.json()).then(v => showVoice(v.voice)).catch(() => {});
+  connected = true;
   setPhase('idle', 'Connected');
   poll();
 }
@@ -270,7 +313,8 @@ $('decline').onclick = () => leave('decline');
 $('hangup').onclick = () => leave('hangup');
 $('again').onclick = () => { clearTimeout(sending); if (said) speak(said); };
 $('talk').onclick = () => {
-  if (phase === 'listening') { if (rec?.ws?.readyState === 1) rec.ws.send('stop'); return; }
+  if (phase === 'listening') { if (rec && !rec.ended) rec.finish(); return; }
+  if (phase === 'starting') return;
   clearTimeout(sending); silent = 0; listen();
 };
 const showVoice = v => { $('voice').lastElementChild.textContent = v[0] === 'F' ? 'Male voice' : 'Female voice'; };

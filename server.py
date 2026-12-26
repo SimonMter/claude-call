@@ -967,7 +967,7 @@ class Endpointer:
 @asynccontextmanager
 async def lifespan(_):
     def warm():
-        for name in ("vad", *VOICES, "whisper"):
+        for name in ("vad", "supertonic", "whisper"):
             try:
                 model(name)
             except Exception as e:
@@ -1376,7 +1376,7 @@ async def audio(ws: WebSocket):
     try:
         if call:
             call["seen"] = time.time()
-        ep, buf, event = await asyncio.to_thread(Endpointer), b"", None
+        ep, buf, event, count = await asyncio.to_thread(Endpointer), b"", None, 0
         while event not in ("end", "nospeech"):
             msg = await ws.receive()
             if msg["type"] == "websocket.disconnect":
@@ -1389,6 +1389,9 @@ async def audio(ws: WebSocket):
                 frame = np.frombuffer(buf[:FRAME * 2], "<i2").astype("float32") / 32768
                 buf = buf[FRAME * 2:]
                 event = ep.feed(frame)
+                count += 1
+                if count % 32 == 0:  # about every second, so that the phone notices a dead connection
+                    await ws.send_json({"type": "ack"})
                 if event:
                     await ws.send_json({"type": event})
                 if call:
