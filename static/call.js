@@ -31,7 +31,7 @@ function setPhase(p, text) {
 
 function finish(text) {
   if (over()) return;
-  stopSpeech(); stopMic(); closeMic(); clearTimeout(sending);
+  stopSpeech(); stopMic(); closeMic(); spare?.close(); clearTimeout(sending);
   setPhase('over', text);
   $('incoming').hidden = $('ongoing').hidden = $('dialog').hidden = true;
   setTimeout(() => { if (phone) phone.ended(); else location.href = '/'; }, 1300);
@@ -82,7 +82,7 @@ async function reassure() {
 setInterval(reassure, 1000);
 
 let speech = 0;  // counts up, so that an older speech notices it was replaced
-let partNow = 0, outLevel = null;
+let partNow = 0, outLevel = null, volume = null;
 async function speak(message, first = 0) {
   heard = message.id;
   said = message;
@@ -91,6 +91,7 @@ async function speak(message, first = 0) {
   setPhase('speaking', 'Speaking…');
   caption(message.text);
   if (interruptible()) openMic().catch(() => {});
+  keepSpare();
   const me = ++speech, current = () => me === speech && phase === 'speaking';
   try {
     let next = part(message, first, current);
@@ -101,7 +102,8 @@ async function speak(message, first = 0) {
       next = part(message, n, current);
       next.catch(() => {});  // handled when it is awaited
       const mine = source = ctx.createBufferSource();
-      mine.buffer = audio; mine.connect(ctx.destination);
+      if (!volume) { volume = ctx.createGain(); volume.connect(ctx.destination); }
+      mine.buffer = audio; mine.connect(volume);
       const level = meter(mine);
       partNow = n - 1; outLevel = () => level() / 5;
       const ended = new Promise(done => { mine.onended = done; });
@@ -117,6 +119,7 @@ async function speak(message, first = 0) {
 
 function afterSpeech() {
   if (over()) return;
+  if (rec?.unsure && !state.message?.bye) return believe(rec);
   if (state.message?.bye && heard === state.message.id) return leave('hangup');
   if (state.dialog && !state.dialog.freeText) return setPhase('idle', 'Tap your choice');
   silent = 0;
@@ -125,7 +128,7 @@ function afterSpeech() {
 
 // ---- microphone ----
 // The microphone stays open during the call, so that listening starts at once and Claude can be interrupted.
-let mic = null;
+let mic = null, muted = false;
 const interruptible = () => localStorage.getItem('interrupt') !== '0';
 const rms = data => { let sum = 0; for (const v of data) sum += v * v; return Math.sqrt(sum / data.length) / 32768; };
 
@@ -136,6 +139,7 @@ async function openMic() {
   m.opening = (async () => {
     m.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     if (mic !== m) { m.stream.getTracks().forEach(t => t.stop()); throw new Error('closed'); }
+    m.stream.getTracks()[0].enabled = !muted;
     m.stream.getTracks()[0].onended = () => { if (mic === m) closeMic(); };
     m.input = micCtx.createMediaStreamSource(m.stream);
     m.node = new AudioWorkletNode(micCtx, 'mic');
@@ -150,7 +154,9 @@ async function openMic() {
         }
         m.recent.push(data);
         if (m.recent.length > 45) m.recent.shift();  // about three seconds
-        if (rec && !rec.ended) hear(rec, data); else if (phase === 'speaking') interruption(data);
+        if (muted) return;
+        if (rec && !rec.ended) hear(rec, data);
+        if (phase === 'speaking') interruption(data);
       };
       m.input.connect(m.node);
     });
@@ -168,6 +174,7 @@ function closeMic() {
 
 function stopMic() {
   const r = rec; rec = null;
+  volume?.gain.setTargetAtTime(1, ctx.currentTime, .05);
   if (r) { clearTimeout(r.watch); clearTimeout(r.doubt); try { r.encoder?.close(); } catch {} if (r.ws && r.ws.readyState < 2) r.ws.close(); }
   if (!interruptible() || over()) closeMic();
 }
@@ -175,13 +182,13 @@ function stopMic() {
 // ---- interrupting Claude ----
 // Claude's own voice comes back through the microphone. How loud, is learned from the first moments of speech;
 // only something clearly louder than that counts as the user.
-const echo = { ratio: 0, learned: 0, out: [], loud: [], floor: .004, mistakes: 0 };
+const echo = { ratio: 0, learned: 0, out: [], loud: [], floor: .004, mistakes: 0, rest: 0 };
 function interruption(data) {
   if (!outLevel || !interruptible() || echo.mistakes > 2 || (state.dialog && !state.dialog.freeText)) return;
   const heardNow = rms(data);
   echo.out.push(outLevel()); if (echo.out.length > 7) echo.out.shift();  // the echo arrives up to half a second later
   const played = Math.max(...echo.out);
-  const loud = echo.learned >= 12 && heardNow > Math.max(.02, echo.floor * 4, played * echo.ratio * 2.2);
+  const loud = echo.learned >= 12 && heardNow > Math.max(.03, echo.floor * 6, played * echo.ratio * 3);
   if (!loud && played > .01) {
     const now = heardNow / played;
     // Learn quickly at first. Later only slowly, or the user's own voice would count as echo.
@@ -189,38 +196,55 @@ function interruption(data) {
     echo.learned++;
   }
   echo.loud.push(loud); if (echo.loud.length > 24) echo.loud.shift();
-  if (echo.loud.slice(-8).filter(Boolean).length < 4) return;  // a quarter of a second of voice within half a second
+  if (rec) return;  // being checked already
+  if (Date.now() < echo.rest || echo.loud.slice(-10).filter(Boolean).length < 6) return;  // 0.4 seconds of sound within 0.6
   // What was said since the first loud moment, and a little before it.
-  const stopped = { message: said, part: partNow, chunks: echo.loud.length - echo.loud.indexOf(true) + 6 };
+  const stopped = { message: said, part: partNow, chunks: echo.loud.length - echo.loud.indexOf(true) + 2 };
   echo.loud = [];
-  listen(stopped);
+  // Turn Claude down and let the PC decide whether this is a voice or just noise.
+  const r = rec = { pieces: [], tries: 0, interrupted: stopped, loud: 0, unsure: true };
+  volume?.gain.setTargetAtTime(.35, ctx.currentTime, .05);
+  startEncoder(r); connect(r);
+  for (const d of mic.recent.slice(-stopped.chunks)) hear(r, d);
+  r.doubt = setTimeout(() => { if (rec === r && r.unsure) { echo.rest = Date.now() + 1500; stopMic(); keepSpare(); } }, 3500);
 }
+
+// It is a voice: stop talking and listen.
+function believe(r) {
+  clearTimeout(r.doubt);
+  r.unsure = false;
+  speech++;  // ends the speech that is going on
+  stopSpeech();
+  setPhase('listening', 'Hearing you…');
+  showLevel(r);
+}
+function showLevel(r) { (function loop() { if (rec === r && phase === 'listening' && mic) { if (mic.level) Claude3D.level = mic.level(); requestAnimationFrame(loop); } })(); }
+
+// What speech recognition tends to make out of mere noise.
+const NOISE = /^\W*(vielen dank( fürs? (zuschauen|zuhören))?|danke fürs? (zuschauen|zuhören)|untertitel.*|thanks? (you )?(for|so much for) (watching|listening)|thank you|you|bye|m+h*m*|äh*m*|h+m+)\W*$/i;
 
 // Is this just Claude's own voice?
 function isEcho(text, spoken) {
   const words = t => t.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
   const mine = new Set(words(spoken)), theirs = words(text);
-  return theirs.length > 0 && theirs.filter(w => mine.has(w)).length / theirs.length > (theirs.length < 3 ? .99 : .8);
+  return theirs.length > 0 && theirs.filter(w => mine.has(w)).length / theirs.length > (theirs.length < 4 ? .99 : .65);
 }
 
-function falseAlarm(r) { echo.mistakes++; echo.ratio *= 1.5; const { message, part } = r.interrupted; stopMic(); speak(message, part); }
+function falseAlarm(r) { echo.mistakes++; echo.rest = Date.now() + 1500; echo.ratio *= 1.5; const { message, part } = r.interrupted; stopMic(); speak(message, part); }
 
 // ---- listening ----
-async function listen(interrupted = null) {
+async function listen() {
   stopSpeech(); stopMic();
-  const r = rec = { pieces: [], tries: 0, interrupted, loud: 0 };
+  if (muted) return setPhase('idle', 'You are muted');
+  const r = rec = { pieces: [], tries: 0, loud: 0 };
   if (!mic?.ready) setPhase('starting', 'One moment…');
   startEncoder(r);
   connect(r);  // at the same time as the microphone, because a slow connection needs a while
   try {
     const m = await openMic();
     if (rec !== r) return;
-    setPhase('listening', interrupted ? 'Hearing you…' : 'Listening…');
-    if (interrupted) {
-      for (const data of m.recent.slice(-interrupted.chunks)) hear(r, data);  // the first words were spoken before Claude stopped
-      r.doubt = setTimeout(() => { if (rec === r && !r.speech) falseAlarm(r); }, 4000);
-    }
-    (function loop() { if (rec === r && phase === 'listening' && mic === m) { Claude3D.level = m.level(); requestAnimationFrame(loop); } })();
+    setPhase('listening', 'Listening…');
+    showLevel(r);
   } catch (e) {
     if (rec !== r) return;
     stopMic();
@@ -257,10 +281,16 @@ function hear(r, data) {
   r.encoder.encode(sound); sound.close();
 }
 
+// Opening a connection takes several round trips, so one is kept ready while Claude speaks.
+let spare = null;
+const audioSocket = () => new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/audio`);
+function keepSpare() { if (!spare || spare.readyState > 1) spare = audioSocket(); }
+
 // Send the recording. If the connection drops or hangs, connect again and send it all once more.
 function connect(r) {
   r.open = false;
-  const ws = r.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/audio`);
+  const ws = r.ws = spare && spare.readyState < 2 && !r.tries ? spare : audioSocket();
+  spare = null;
   const again = () => {
     clearTimeout(r.watch);
     if (rec !== r || r.ws !== ws) return;
@@ -282,6 +312,7 @@ function connect(r) {
   ws.onopen = () => {
     clearTimeout(r.watch);
     if (rec !== r) return ws.close();
+    if (r.interrupted) ws.send('check');
     if (r.encoder) ws.send('opus');
     for (const piece of r.pieces) ws.send(piece);
     r.open = true;
@@ -292,17 +323,18 @@ function connect(r) {
     if (rec !== r) return;
     const m = JSON.parse(e.data);
     if (!r.ended) expect(8);  // the server confirms every second of sound
-    if (m.type === 'speech') { r.speech = true; if (!r.ended) status('Hearing you…'); }
+    if (m.type === 'speech') { r.speech = true; if (r.unsure) believe(r); if (!r.ended) status('Hearing you…'); }
     if (m.type === 'end') { r.ended = r.complete = true; status('One moment…'); expect(25); }
     if (m.type === 'transcript') {
       clearTimeout(r.watch);
-      if (r.interrupted && (!m.text || isEcho(m.text, r.interrupted.message.text))) return falseAlarm(r);
+      if (r.interrupted && (!m.text || NOISE.test(m.text) || isEcho(m.text, r.interrupted.message.text))) return falseAlarm(r);
       if (m.language) language = m.language;
       if (r.interrupted) echo.mistakes = 0;
       stopMic(); transcript(m.text);
     }
   };
   ws.onclose = again;
+  if (ws.readyState === 1) ws.onopen();
 }
 
 function transcript(text) {
@@ -419,6 +451,7 @@ $('again').onclick = () => { clearTimeout(sending); if (said) speak(said); };
 $('talk').onclick = () => {
   if (phase === 'listening') { if (rec && !rec.ended) rec.finish(); return; }
   if (phase === 'starting') return;
+  if (muted) setMute(false);
   clearTimeout(sending); silent = 0; listen();
 };
 const showVoice = v => { $('voice').lastElementChild.textContent = v[0] === 'F' ? 'Male voice' : 'Female voice'; };
@@ -429,6 +462,23 @@ $('voice').onclick = async () => {
     if (said && ['speaking', 'listening', 'idle'].includes(phase)) speak(said);  // let the new voice be heard at once
   } catch (e) { status(e.message); }
   $('voice').disabled = false;
+};
+function setMute(on) {
+  muted = on;
+  $('mute').setAttribute('aria-pressed', on);
+  $('mute').lastElementChild.textContent = on ? 'Unmute' : 'Mute';
+  mic?.stream?.getTracks().forEach(t => { t.enabled = !on; });
+  if (mic) mic.recent = [];
+  echo.loud = [];
+}
+$('mute').onclick = () => {
+  setMute(!muted);
+  if (muted) {
+    if (rec?.unsure) stopMic();
+    else if (phase === 'listening' && rec && !rec.ended) {  // what was said before still counts
+      if (rec.speech) rec.finish(); else { stopMic(); setPhase('idle', 'You are muted'); }
+    } else if (phase === 'starting') { stopMic(); setPhase('idle', 'You are muted'); }
+  } else if (phase === 'idle' && connected && !(state.dialog && !state.dialog.freeText)) { silent = 0; listen(); }
 };
 window.stopRinging = () => { if (!ctx) finish('No longer ringing'); };
 window.endCall = () => finish('Call ended');

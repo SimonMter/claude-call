@@ -1399,7 +1399,7 @@ def whisper_on_gpu():
 
 @app.websocket("/audio")
 async def audio(ws: WebSocket):
-    """In: 16 kHz mono int16 PCM, or Opus packets after the text 'opus'; the text 'stop'. Out: JSON events, then the transcript."""
+    """In: 16 kHz mono int16 PCM, or Opus packets after the text 'opus'; 'check' for a possible interruption; 'stop'. Out: JSON events, then the transcript."""
     if refusal(ws) or not ws.headers.get("origin"):
         await ws.close(1008)
         return
@@ -1416,6 +1416,8 @@ async def audio(ws: WebSocket):
             if msg.get("text") == "stop":
                 event = "end" if ep.talking else "nospeech"
                 break
+            if msg.get("text") == "check":  # is this the user interrupting, or just noise? Be sure.
+                ep.START, ep.NEED = 0.7, int(0.35 * RATE / FRAME)
             if msg.get("text") == "opus":
                 decode = Opus()
             if msg.get("bytes"):
