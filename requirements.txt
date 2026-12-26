@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+httpx
+numpy
+# Bundles the Silero VAD model as ONNX, so the silero-vad package (which needs PyTorch) is not used.
+faster-whisper
+# Natural voices. Piper is the fallback when the Supertonic model files are missing.
+supertonic
+piper-tts

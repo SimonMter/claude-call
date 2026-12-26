@@ -1,0 +1,22 @@
+#!/bin/sh
+# voicectl start|stop|status|call
+unit=voicebridge.service
+url=http://127.0.0.1:8765
+case "$1" in
+  start)
+    systemctl --user start "$unit" || exit 1
+    i=0
+    until curl -fs -m 2 -o /dev/null "$url/"; do
+      i=$((i+1)); [ $i -ge 30 ] && { echo "not answering, see: journalctl --user -u $unit"; exit 1; }
+      sleep 0.5
+    done
+    echo "running" ;;
+  stop) systemctl --user stop "$unit" && echo "stopped" ;;
+  status)
+    printf 'service:  '; systemctl --user is-active "$unit"
+    printf 'server:   '; curl -fs -m 2 -o /dev/null "$url/" && echo ok || echo "not answering"
+    echo 'tailscale:'; tailscale serve status 2>&1 | sed 's/^/  /'
+    systemctl --user is-active -q "$unit" ;;
+  call) curl -s -m 10 -H 'Content-Type: application/json' -d '{}' "$url/test-call"; echo ;;
+  *) echo "usage: voicectl start|stop|status|call" >&2; exit 2 ;;
+esac

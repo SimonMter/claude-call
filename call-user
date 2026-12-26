@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Calls the user's phone, says a message and prints the spoken answer.
+
+call-user "What to say"     ring now and wait for the answer (or pass the text on stdin)
+call-user --bye "Goodbye"   say a last sentence and hang up (without text: hang up now)
+call-user --status          is the user at the PC, and can the phone ring?
+"""
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+
+BASE = f"http://127.0.0.1:{os.environ.get('VOICEBRIDGE_PORT', '8765')}"
+# The same for every command of one Claude session, so a second message continues the call that is open.
+WHO = {"pane": os.environ.get("TMUX_PANE", ""), "session": os.environ.get("CLAUDE_CODE_SESSION_ID", "")}
+try:  # the folder Claude was started in, which is the name the app shows
+    WHO["cwd"] = os.readlink(f"/proc/{int(os.environ['CLAUDE_PID'])}/cwd")
+except (KeyError, ValueError, OSError):
+    WHO["cwd"] = os.getcwd()
+RESULTS = {
+    "declined": "The user declined the call.",
+    "missed": "The user did not pick up.",
+    "hung up": "The user picked up, then hung up without answering.",
+    "connection lost": "The call was cut off before the user answered.",
+}
+
+
+def request(path, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(BASE + path, data, {"Content-Type": "application/json"})
+    try:
+        return json.load(urllib.request.urlopen(req, timeout=10))
+    except urllib.error.HTTPError as e:
+        sys.exit("Could not call: " + json.load(e).get("detail", str(e)))
+
+
+def main():
+    args = sys.argv[1:]
+    if args in (["-h"], ["--help"]):
+        return print(__doc__)
+    if args == ["--status"]:
+        p = request("/presence")
+        seen = "Nobody is logged in at the PC" if p["idle"] is None else f"The user last touched the PC {p['idle']} seconds ago"
+        print(f"{seen} ({'away' if p['away'] else 'probably there'}). "
+              f"Phone app: {'connected' if p['phones'] else 'not connected'}.{' A call is going on.' if p['in_call'] else ''}")
+        return
+    if args and args[0] in ("--bye", "--hangup"):
+        request("/hangup", {"text": " ".join(args[1:]), **WHO})
+        return print("The call is ending. You can finish your turn.")
+    text = " ".join(args) or ("" if sys.stdin.isatty() else sys.stdin.read())
+    if not text.strip():
+        sys.exit(__doc__)
+    ask = request("/ask", {"text": text, **WHO})["id"]
+    misses = 0
+    while True:
+        time.sleep(1)
+        try:
+            r = request(f"/ask?id={ask}")
+            misses = 0
+        except OSError:
+            misses += 1
+            if misses > 10:
+                sys.exit("Lost contact with Voicebridge during the call.")
+            continue
+        if r["status"] == "answered":
+            return print(f"The user answered by phone: {r['reply']}")
+        if r["status"] != "waiting":
+            sys.exit(RESULTS.get(r["status"], "The call ended without an answer."))
+
+
+try:
+    main()
+except KeyboardInterrupt:
+    sys.exit(130)
+except OSError as e:
+    sys.exit(f"Voicebridge is not reachable ({e}). Try: voicectl start")

@@ -1,0 +1,20 @@
+#!/bin/bash
+# Runs Claude Code inside its own tmux session, so the phone can answer it.
+# It looks and behaves like plain `claude`: closing the terminal ends it.
+if [ "$1" = --inside ]; then
+  file=$2; shift 2
+  tmux_env=$(declare -p TMUX TMUX_PANE TERM)
+  . "$file" 2>/dev/null; rm -f "$file"   # the environment of the terminal that started it
+  eval "$tmux_env"; export TMUX TMUX_PANE TERM
+  exec claude "$@"
+fi
+plain() { exec claude "$@"; }
+[ -t 0 ] && [ -t 1 ] && [ -z "$TMUX" ] && command -v tmux >/dev/null || plain "$@"
+# Subcommands such as `claude mcp` and one-shot runs do not need a session.
+[[ $1 =~ ^[a-z][a-z-]*$ ]] && plain "$@"
+for a in "$@"; do case $a in -p|--print|-v|--version|-h|--help|--bg|--background) plain "$@" ;; esac; done
+file=$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/claude-env.XXXXXX") || plain "$@"
+export -p > "$file"
+n=1; while tmux has-session -t "=claude-$n" 2>/dev/null; do n=$((n+1)); done
+exec tmux new-session -s "claude-$n" -c "$PWD" "$(readlink -f "$0")" --inside "$file" "$@" \; \
+  set status off \; set mouse on \; set destroy-unattached on

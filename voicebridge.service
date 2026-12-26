@@ -1,0 +1,11 @@
+[Unit]
+Description=Voicebridge: answer Claude Code by voice
+
+[Service]
+WorkingDirectory=%h/voicebridge
+ExecStart=%h/voicebridge/.venv/bin/python %h/voicebridge/server.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
