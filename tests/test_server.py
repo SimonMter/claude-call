@@ -369,5 +369,15 @@ class Awake(unittest.TestCase):
             self.assertFalse(server.AWAKE_FILE.exists())
 
 
+class Diary(unittest.TestCase):
+    def test_phone_lines_cannot_forge_log_lines(self):
+        with mock.patch("builtins.print") as out:
+            server.phone_log(server.Diary(lines=["a\nfake line", "x" * 500] + ["y"] * 200))
+        printed = [c.args[0] for c in out.call_args_list]
+        self.assertEqual(printed[0], "phone: afake line")
+        self.assertEqual(len(printed), 100)
+        self.assertEqual(len(printed[1]), len("phone: ") + 200)
+
+
 if __name__ == "__main__":
     unittest.main()

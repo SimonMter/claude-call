@@ -648,8 +648,21 @@ def keep_awake(on):
         release_screen()
 
 
+def route_device():
+    """The network the PC reaches the internet through."""
+    try:
+        rows = [r.split() for r in Path("/proc/net/route").read_text().splitlines()[1:]]
+    except OSError:
+        return None
+    return min(((int(r[6]), r[0]) for r in rows if r[1] == r[7] == "00000000"), default=(0, None))[1]
+
+
 async def stay_awake():
+    network = None
     while True:
+        if (now := route_device()) != network:
+            network = now
+            print(f"the PC is online through {now or 'nothing'}", flush=True)
         try:
             await asyncio.to_thread(lambda: keep_awake(CFG.get("KEEP_AWAKE", "1") != "0" and bool(claude_processes())))
         except Exception as e:
@@ -1114,7 +1127,10 @@ async def guard(request: Request, call_next):
         return JSONResponse({"detail": why}, 403)
     if request.method == "POST" and not request.headers.get("content-type", "").startswith("application/json"):
         return JSONResponse({"detail": "JSON only"}, 415)
+    began = time.monotonic()
     response = await call_next(request)
+    if request.url.path in ("/call", "/dial", "/tts"):  # the steps of a call, never what was said
+        print(f"{request.method} {request.url.path} {response.status_code} {time.monotonic() - began:.1f}s", flush=True)
     response.headers["Cache-Control"] = "no-store"
     response.headers["Content-Security-Policy"] = "default-src 'self'; media-src 'self' blob:; frame-ancestors 'none'"
     return response
@@ -1324,12 +1340,25 @@ def ring_test():
     return {"phones": len(phones)}
 
 
+class Diary(BaseModel):
+    lines: list[str]
+
+
+@app.post("/log")
+def phone_log(body: Diary):
+    """What the phone noted about its calls, sometimes long after, once it reached the PC again."""
+    for line in body.lines[:100]:
+        print("phone: " + "".join(c for c in line[:200] if c.isprintable()), flush=True)
+    return {"ok": True}
+
+
 @app.get("/phone")
 async def phone():
     """A line-by-line JSON stream that the phone app keeps open. This is how it learns to ring."""
     async def events():
         q = asyncio.Queue()
         phones.add(q)
+        print(f"phone app connected, {len(phones)} now", flush=True)
         try:
             yield json.dumps({"type": "hello", "call": call and call["id"]}) + "\n"
             if call and call["status"] == "ringing":
@@ -1341,6 +1370,7 @@ async def phone():
                     yield '{"type":"ping"}\n'
         finally:
             phones.discard(q)
+            print(f"phone app disconnected, {len(phones)} left", flush=True)
     return StreamingResponse(events(), media_type="application/x-ndjson")
 
 
@@ -1501,6 +1531,8 @@ async def audio(ws: WebSocket):
         while event not in ("end", "nospeech"):
             msg = await ws.receive()
             if msg["type"] == "websocket.disconnect":
+                if buf or count:
+                    print("sound connection dropped while someone was talking", flush=True)
                 return
             if msg.get("text") == "stop":
                 event = "end" if ep.talking else "nospeech"

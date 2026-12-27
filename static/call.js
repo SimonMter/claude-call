@@ -30,6 +30,7 @@ function setPhase(p, text) {
 }
 
 function finish(text) {
+  if (!over()) trace(`call screen ends: ${text}`);
   if (over()) return;
   stopSpeech(); stopMic(); closeMic(); spare?.close(); clearTimeout(sending);
   setPhase('over', text);
@@ -56,6 +57,7 @@ async function part(message, n, current) {
       if (!r.ok) throw new Error();
       return await ctx.decodeAudioData(await r.arrayBuffer());
     } catch (e) {
+      trace(`could not load speech, try ${attempt + 1} (${e.name})`);
       if (attempt >= 4 || !current()) throw e;
       await new Promise(done => setTimeout(done, 500));
     }
@@ -291,9 +293,11 @@ function connect(r) {
   r.open = false;
   const ws = r.ws = spare && spare.readyState < 2 && !r.tries ? spare : audioSocket();
   spare = null;
-  const again = () => {
+  const began = Date.now();
+  const again = event => {
     clearTimeout(r.watch);
     if (rec !== r || r.ws !== ws) return;
+    trace(`sound connection ${event?.code ? `closed (${event.code})` : 'timed out'} after ${Date.now() - began} ms`);
     ws.onopen = ws.onmessage = ws.onclose = null;
     ws.close();
     r.open = false;
@@ -316,6 +320,7 @@ function connect(r) {
     if (r.encoder) ws.send('opus');
     for (const piece of r.pieces) ws.send(piece);
     r.open = true;
+    if (Date.now() - began > 1500 || r.tries) trace(`sound connection open after ${Date.now() - began} ms`);
     if (r.complete) ws.send('stop');
     expect(r.ended ? 25 : 8);
   };
@@ -392,6 +397,7 @@ async function poll() {
     const r = await fetch('/state?call_id=' + encodeURIComponent(id || ''), { signal: limit(5) });
     if (!r.ok) throw new Error();
     const next = await r.json();
+    if (misses > 1) trace(`PC answers again after ${misses} failed tries`);
     misses = 0;
     if (over()) return;
     if (!id && next.call) id = next.call.id;
@@ -415,7 +421,7 @@ async function poll() {
       else if (!greeted) { greeted = true; setPhase('idle', 'Tap Talk when you are ready'); }
       else if (phase === 'working' && next.dialog) setPhase('idle', next.dialog.freeText ? 'Tap Talk, or pick one' : 'Tap your choice');
     }
-  } catch { if (++misses > 25) return finish('Connection lost'); if (misses > 1) status('Reconnecting…'); }
+  } catch (e) { if (++misses === 2) trace(`PC does not answer (${e.name})`); if (misses > 25) return finish('Connection lost'); if (misses > 1) status('Reconnecting…'); }
   clearTimeout(timer);
   timer = setTimeout(poll, phase === 'working' ? 500 : 1000);
 }
@@ -423,10 +429,12 @@ async function poll() {
 async function accept() {
   if (ctx) return;
   $('accept').disabled = $('decline').disabled = true;
+  trace('connecting');
   ctx = new AudioContext();
   micCtx = new AudioContext({ sampleRate: 16000 });
   try {
     await micCtx.audioWorklet.addModule('/mic.js');
+    trace('call screen ready, reaching the PC');
     ctx.resume(); micCtx.resume();
     if (interruptible()) openMic().catch(() => {});
     if (params.get('dial')) id = (await post('/dial', { pane: params.get('dial'), btw: params.get('btw') === '1' })).id;
@@ -436,6 +444,7 @@ async function accept() {
     // A reload must return to this call and not dial again.
     history.replaceState(null, '', `/call?id=${id}&resume=1`);
   } catch (e) { return finish(e.message); }
+  trace('connected');
   $('incoming').hidden = true; $('ongoing').hidden = false;
   fetch('/voice', { signal: limit(10) }).then(r => r.json()).then(v => showVoice(v.voice)).catch(() => {});
   connected = true;
@@ -483,6 +492,8 @@ $('mute').onclick = () => {
 window.stopRinging = () => { if (!ctx) finish('No longer ringing'); };
 window.endCall = () => finish('Call ended');
 if (params.get('resume') === '1') greeted = true;
+const network = navigator.connection ? `${navigator.connection.type || ''} ${navigator.connection.effectiveType || ''}`.trim() : 'unknown';
+trace(`call screen open (${params.get('dial') ? 'you call' : params.get('resume') ? 'back to the call' : 'Claude calls'}), network ${network}`);
 if (params.get('dial') || params.get('accept') === '1' || params.get('resume') === '1') {
   document.title = 'Call with Claude';
   setPhase('idle', params.get('dial') ? 'Calling…' : 'Connecting…');

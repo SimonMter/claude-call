@@ -63,6 +63,7 @@ async function refresh() {
   try {
     state = await get('/state');
   } catch (e) { return status('Cannot reach the PC', true); }
+  trace.flush();  // what happened while it could not be reached
   render();
   const m = state.message;
   if (tab === 'messages' && !onCall && m && !m.answered && m.id !== lastSpoken && !rec) {

@@ -126,7 +126,7 @@ command claude             # without tmux and calls
 call-user "Dinner?"        # ring the phone and print the spoken answer
 call-user --bye "Bye!"     # say goodbye and hang up
 voicectl status            # also: start, stop, call (test call)
-journalctl --user -u voicebridge
+journalctl --user -u voicebridge   # includes what the phone noted about failed calls, never what was said
 ```
 
 After changing `server.py`, run `voicectl stop && voicectl start`. This ends a call that is going on. The app loads changed pages by itself.
