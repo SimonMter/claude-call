@@ -138,10 +138,16 @@ function afterSpeech() {
   if (state.message?.bye && heard === state.message.id) return leave('hangup');
   if (state.dialog && !state.dialog.freeText) return setPhase('idle', 'Tap your choice');
   silent = 0;
-  listen();
+  if (!onSpeaker()) return listen();
+  const last = speech;  // let the loudspeaker finish, or the microphone catches the last word
+  setTimeout(() => { if (speech === last && !over()) listen(); }, 350);
 }
 
 // ---- microphone ----
+// On a phone, a microphone with echo cancellation turns the whole call into a phone call: quiet, on the
+// earpiece or nearly so, at call volume. Without it, Claude plays like music does, on the loudspeaker.
+// The price is that the microphone hears Claude, so there is no interrupting by voice then.
+const onSpeaker = () => !!phone && localStorage.getItem('loudspeaker') !== '0';
 // The microphone stays open during the call, so that listening starts at once and Claude can be interrupted.
 let mic = null, muted = false;
 const interruptible = () => localStorage.getItem('interrupt') !== '0';
@@ -152,7 +158,7 @@ async function openMic() {
   if (mic) return mic.opening;
   const m = mic = { recent: [], ready: false };
   m.opening = (async () => {
-    m.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    m.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: !onSpeaker(), noiseSuppression: true, autoGainControl: true } });
     if (mic !== m) { m.stream.getTracks().forEach(t => t.stop()); throw new Error('closed'); }
     m.stream.getTracks()[0].enabled = !muted;
     m.stream.getTracks()[0].onended = () => { if (mic === m) closeMic(); };
@@ -199,7 +205,7 @@ function stopMic() {
 // only something clearly louder than that counts as the user.
 const echo = { ratio: 0, learned: 0, out: [], loud: [], floor: .004, mistakes: 0, rest: 0 };
 function interruption(data) {
-  if (!outLevel || !interruptible() || echo.mistakes > 2 || (state.dialog && !state.dialog.freeText)) return;
+  if (!outLevel || !interruptible() || onSpeaker() || echo.mistakes > 2 || (state.dialog && !state.dialog.freeText)) return;
   const heardNow = rms(data);
   echo.out.push(outLevel()); if (echo.out.length > 7) echo.out.shift();  // the echo arrives up to half a second later
   const played = Math.max(...echo.out);
@@ -461,7 +467,9 @@ async function accept() {
   $('incoming').hidden = true; $('ongoing').hidden = false;
   fetch('/voice', { signal: limit(10) }).then(r => r.json()).then(v => showVoice(v.voice)).catch(() => {});
   connected = true;
-  useSpeaker();
+  phone?.speaker?.('off');  // an earlier app version tried to switch this itself
+  showSpeaker();
+  trace(`sound: ${onSpeaker() ? 'loudspeaker' : 'earpiece'}`);
   setPhase('idle', 'Connected');
   poll();
 }
@@ -484,16 +492,18 @@ $('volume').oninput = () => {
   speaker?.gain.setTargetAtTime(loudness() / 4, ctx.currentTime, .05);
   showLoudness();
 };
-// The loudspeaker needs the app; a browser decides this by itself.
-let speakerOn = false;
-function useSpeaker() {
-  if (!phone?.speaker) return;
-  speakerOn = phone.speaker(localStorage.getItem('speaker') || '');
-  $('speaker').hidden = false;
-  $('speaker').setAttribute('aria-pressed', speakerOn);
-  Object.assign(echo, { ratio: 0, learned: 0, out: [], loud: [] });  // the echo is different now
-}
-$('speaker').onclick = () => { localStorage.setItem('speaker', speakerOn ? 'off' : 'on'); useSpeaker(); };
+const showSpeaker = () => { $('speaker').hidden = !phone; $('speaker').setAttribute('aria-pressed', onSpeaker()); };
+$('speaker').onclick = async () => {
+  localStorage.setItem('loudspeaker', onSpeaker() ? '0' : '1');
+  showSpeaker();
+  trace(`sound: ${onSpeaker() ? 'loudspeaker' : 'earpiece'}`);
+  // Microphone and sound have to be opened again, because the kind of microphone decides where the sound goes.
+  speech++; stopSpeech(); stopMic(); closeMic();
+  Object.assign(echo, { ratio: 0, learned: 0, out: [], loud: [] });
+  await openMic().catch(() => {});
+  ctx.close(); ctx = new AudioContext(); speaker = volume = null;
+  if (said && ['speaking', 'listening', 'idle'].includes(phase)) speak(said);
+};
 const showVoice = v => { $('voice').lastElementChild.textContent = v[0] === 'F' ? 'Male voice' : 'Female voice'; };
 $('voice').onclick = async () => {
   $('voice').disabled = true;

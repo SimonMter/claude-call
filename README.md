@@ -120,7 +120,7 @@ Keep `~/voicebridge/android.keystore` and `android.keystore.pass` private and sa
 
 ## Volume
 
-The app plays calls on the loudspeaker, unless a headset is connected. The **Speaker** button switches back to the earpiece. Next to it is a volume slider, from 50% to 250%; above 100% the sound gets a little rougher. The phone remembers both.
+The app plays calls on the loudspeaker (or your headset), at the media volume. Then you cannot interrupt Claude by talking; tap **Talk** instead. The **Speaker** button switches to phone call sound, where interrupting works. Next to it is a volume slider, from 50% to 250%; above 100% the sound gets a little rougher. The phone remembers both.
 
 ## Everyday use
 
