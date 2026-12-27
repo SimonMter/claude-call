@@ -9,7 +9,12 @@ url=${VOICEBRIDGE_URL:-https://$(sed -n 's/^PUBLIC_HOST=//p' "$home/config.env")
 out=$(mktemp -d); trap 'rm -r "$out"' EXIT
 mkdir -p "$out"/{gen/app/voicebridge,classes,dex}
 printf 'package app.voicebridge;\nfinal class Config { static final String URL = "%s"; }\n' "$url" > "$out/gen/app/voicebridge/Config.java"
-"$tools/aapt2" compile --dir res -o "$out/res.zip"
+# Your own name (APP_NAME in config.env) and pictures (custom/android/res) replace the ones of this repo.
+name=$(sed -n 's/^APP_NAME=//p' "$home/config.env" 2>/dev/null | tail -1 | sed 's/&/\&amp;/g; s/</\&lt;/g')
+cp -r res "$out/res"
+[ -d "$home/custom/android/res" ] && cp -r "$home/custom/android/res/." "$out/res/"
+printf '<resources><string name="app_name">%s</string></resources>\n' "${name:-Voicebridge}" > "$out/res/values/name.xml"
+"$tools/aapt2" compile --dir "$out/res" -o "$out/res.zip"
 "$tools/aapt2" link -I "$jar" --manifest AndroidManifest.xml --min-sdk-version 31 --target-sdk-version 34 \
   --version-code "$(date +%s)" --version-name "$(date +%Y.%m.%d)" --java "$out/gen" -o "$out/app.apk" "$out/res.zip"
 javac -nowarn -Xlint:-options -source 17 -target 17 -classpath "$jar" -d "$out/classes" src/app/voicebridge/*.java $(find "$out/gen" -name '*.java')

@@ -151,6 +151,16 @@ All of these are optional and go into `config.env`. Restart the server afterward
 | `NTFY_SERVER` | `https://ntfy.sh` | Your own ntfy server |
 | `NTFY_CLICK` | off | `1` adds a link to the push, which reveals your PC's name to the ntfy server |
 
+## Your own look
+
+The name, icon and call screen figure can be replaced without touching this repo:
+
+- `APP_NAME` in `config.env`: the app's name on the phone
+- `~/voicebridge/custom/android/res/drawable/icon.xml` and `small.xml`: the app icon and the notification icon, as Android vector drawables
+- `~/voicebridge/custom/static/`: your version of any file in `static/`, for example `character.js` for the figure on the call screen
+
+Name and icons are built into the app, so run `android/build.sh` and install it again.
+
 ## Privacy and safety
 
 - **What leaves your network:** speech is processed on your PC. Your words then go to Claude like anything you type into Claude Code. ntfy pushes contain only fixed wording.

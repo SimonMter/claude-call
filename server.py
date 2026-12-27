@@ -26,6 +26,7 @@ from pydantic import BaseModel
 
 HOME = Path(os.environ.get("VOICEBRIDGE_HOME", Path.home() / "voicebridge"))
 STATIC = Path(__file__).resolve().parent / "static"
+CUSTOM = HOME / "custom/static"  # your own versions of files in static/
 
 
 def load_config():
@@ -1133,7 +1134,7 @@ def sessions():
 
 def page_version():
     """Changes when the pages change, so that an open app knows it should load them again."""
-    return hashlib.sha1(repr(sorted((f.name, f.stat().st_mtime_ns) for f in STATIC.iterdir())).encode()).hexdigest()[:12]
+    return hashlib.sha1(repr(sorted((f.name, f.stat().st_mtime_ns) for folder in (STATIC, CUSTOM) if folder.is_dir() for f in folder.iterdir())).encode()).hexdigest()[:12]
 
 
 def call_info(c):
@@ -1468,7 +1469,9 @@ def index():
     return FileResponse(STATIC / "index.html")
 
 
-app.mount("/", StaticFiles(directory=STATIC))
+pages = StaticFiles(directory=STATIC)
+pages.all_directories = [CUSTOM, STATIC]
+app.mount("/", pages)
 
 if __name__ == "__main__":
     import uvicorn

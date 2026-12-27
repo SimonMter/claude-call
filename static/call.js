@@ -20,8 +20,8 @@ async function post(path, body, seconds = 15) {
 
 function setPhase(p, text) {
   phase = p;
-  Claude3D.mode = { ringing: 'ringing', speaking: 'speaking', listening: 'listening', starting: 'thinking', working: 'thinking', waiting: 'thinking', sending: 'thinking' }[p] || 'idle';
-  Claude3D.level = 0;
+  Character.mode = { ringing: 'ringing', speaking: 'speaking', listening: 'listening', starting: 'thinking', working: 'thinking', waiting: 'thinking', sending: 'thinking' }[p] || 'idle';
+  Character.level = 0;
   document.body.className = p;
   if (text) status(text);
   $('talk').lastElementChild.textContent = p === 'listening' ? 'Done' : p === 'sending' ? 'Redo' : 'Talk';
@@ -108,7 +108,7 @@ async function speak(message, first = 0) {
       partNow = n - 1; outLevel = () => level() / 5;
       const ended = new Promise(done => { mine.onended = done; });
       mine.start();
-      (function loop() { if (source === mine) { Claude3D.level = level(); requestAnimationFrame(loop); } })();
+      (function loop() { if (source === mine) { Character.level = level(); requestAnimationFrame(loop); } })();
       await ended;  // never comes after stopSpeech(), which is fine: this speech is over then
       if (!current()) return;
       source = null;
@@ -218,7 +218,7 @@ function believe(r) {
   setPhase('listening', 'Hearing you…');
   showLevel(r);
 }
-function showLevel(r) { (function loop() { if (rec === r && phase === 'listening' && mic) { if (mic.level) Claude3D.level = mic.level(); requestAnimationFrame(loop); } })(); }
+function showLevel(r) { (function loop() { if (rec === r && phase === 'listening' && mic) { if (mic.level) Character.level = mic.level(); requestAnimationFrame(loop); } })(); }
 
 // What speech recognition tends to make out of mere noise.
 const NOISE = /^\W*(vielen dank( fürs? (zuschauen|zuhören))?|danke fürs? (zuschauen|zuhören)|untertitel.*|thanks? (you )?(for|so much for) (watching|listening)|thank you|you|bye|m+h*m*|äh*m*|h+m+)\W*$/i;

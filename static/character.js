@@ -1,6 +1,7 @@
-// The little Claude Code character as a 3D model, in plain WebGL.
-// Claude3D.mode: ringing | speaking | listening | thinking | idle. Claude3D.level: 0..1 loudness.
-const Claude3D = (() => {
+// The figure on the call screen: a small sound wave made of blocks, in plain WebGL.
+// Character.mode: ringing | speaking | listening | thinking | idle. Character.level: 0..1 loudness.
+// To use your own, put a character.js with the same two properties into ~/voicebridge/custom/static/.
+const Character = (() => {
   const api = { mode: 'ringing', level: 0 };
   const canvas = document.getElementById('scene');
   const gl = canvas.getContext('webgl', { antialias: true, alpha: true });
@@ -45,30 +46,28 @@ const Claude3D = (() => {
   const rotY = a => { const c = Math.cos(a), s = Math.sin(a); return [c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1]; };
   const rotZ = a => { const c = Math.cos(a), s = Math.sin(a); return [c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]; };
   const chain = (...m) => m.reduce(mul);
-  const ORANGE = [.851, .467, .341, 1], DARK = [.10, .07, .06, 1];
+  const BLUE = [.36, .56, .93, 1], LIGHT = [.62, .77, 1, 1];
   const box = (m, color, flat = 0) => { gl.uniformMatrix4fv(U.model, false, m); gl.uniform4fv(U.color, color); gl.uniform1f(U.flatShade, flat); gl.drawArrays(gl.TRIANGLES, 0, 36); };
 
-  const now = { hop: 0, turn: 0, lean: 0, armL: 0, armR: 0, squash: 0, look: 0 };
+  const REST = [.55, 1.15, 1.6, 1.15, .55];  // height of the five bars
+  const bars = REST.map(h => ({ h, y: 0 }));
+  const now = { turn: 0, lean: 0, glow: 0 };
   let last = 0;
   function frame(ms) {
     requestAnimationFrame(frame);
     const t = still ? 0 : ms / 1000, dt = Math.min(.05, (ms - last) / 1000); last = ms;
-    const want = { hop: 0, turn: Math.sin(t * .6) * .25, lean: 0, armL: Math.sin(t * 1.6) * .08, armR: -Math.sin(t * 1.6) * .08, squash: Math.sin(t * 2) * .012, look: 0 };
-    let walk = 0;
-    if (api.mode === 'ringing') {
-      const beat = t % 2 < 1.15;
-      want.hop = beat ? Math.abs(Math.sin(t * 8)) * .32 : 0;
-      want.armR = .9 + Math.sin(t * 15) * .45; want.armL = beat ? .4 : .05;
-      want.turn = Math.sin(t * 1.5) * .35;
-    } else if (api.mode === 'speaking') {
-      want.hop = api.level * .22; want.squash = api.level * .1;
-      want.armL = .1 + api.level * .8 * (Math.sin(t * 5) + 1) / 2; want.armR = .1 + api.level * .8 * (Math.sin(t * 4 + 2) + 1) / 2;
-    } else if (api.mode === 'listening') {
-      want.lean = .16; want.turn = .28; want.armR = .5 + api.level * .5; want.squash = -api.level * .04;
-    } else if (api.mode === 'thinking') {
-      walk = 1; want.turn = Math.sin(t * .9) * .75; want.look = Math.sin(t * .9) * .06; want.hop = Math.abs(Math.sin(t * 7)) * .05;
-    }
+    const want = { turn: Math.sin(t * .6) * .35, lean: 0, glow: 0 }, level = api.level;
     const k = 1 - Math.exp(-dt * 14);
+    bars.forEach((bar, i) => {
+      let h = REST[i] * (1 + Math.sin(t * 2 + i) * .04), y = 0;
+      if (api.mode === 'ringing') { const beat = t % 2 < 1.15; h = REST[i] * (beat ? 1 + Math.sin(t * 22 + i * 1.3) * .22 : 1); y = beat ? Math.abs(Math.sin(t * 8)) * .16 : 0; }
+      else if (api.mode === 'speaking') h = REST[i] * (.6 + level * (1 + Math.sin(t * 13 + i * 1.9) * .45));
+      else if (api.mode === 'listening') h = .3 + REST[i] * level * 1.1;
+      else if (api.mode === 'thinking') { h = .5; y = Math.max(0, Math.sin(t * 5 - i * .8)) * .55; }
+      bar.h += (h - bar.h) * (still ? 1 : k); bar.y += (y - bar.y) * (still ? 1 : k);
+    });
+    if (api.mode === 'ringing') want.turn = Math.sin(t * 1.5) * .45;
+    if (api.mode === 'listening') { want.lean = .12; want.glow = 1; }
     for (const key in now) now[key] += (want[key] - now[key]) * (still ? 1 : k);
 
     const dpr = Math.min(devicePixelRatio || 1, 2), w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr);
@@ -80,17 +79,10 @@ const Claude3D = (() => {
     gl.uniformMatrix4fv(U.view, false, chain(proj, move(0, -.05, -dist), rotX(.2)));
 
     gl.depthMask(false);
-    box(chain(move(0, -1.12, 0), size(3.6 - now.hop, .001, 2.2 - now.hop)), [0, 0, 0, .5 - now.hop * .5], 1);
+    box(chain(move(0, -1.12, 0), size(3.6, .001, 1.8)), [0, 0, 0, .45], 1);
     gl.depthMask(true);
-    const body = chain(move(0, now.hop, 0), rotY(now.turn), rotX(now.lean), size(1 + now.squash, 1 - now.squash, 1 + now.squash));
-    const part = (color, ...m) => box(chain(body, ...m), color);
-    part(ORANGE, move(0, .12, 0), size(2.2, 1.45, 1.25));
-    // Arms pivot where they meet the body.
-    part(ORANGE, move(-1.1, .02, 0), rotZ(-now.armL), move(-.2, 0, 0), size(.42, .4, .5));
-    part(ORANGE, move(1.1, .02, 0), rotZ(now.armR), move(.2, 0, 0), size(.42, .4, .5));
-    [-.88, -.42, .42, .88].forEach((x, i) => part(ORANGE, move(x, -.58, 0), rotX(walk * Math.sin(t * 7 + i * Math.PI / 2) * .45), move(0, -.27, 0), size(.24, .56, .4)));
-    const blink = !still && t % 3.7 < .12 ? .12 : 1;
-    for (const x of [-.52, .52]) part(DARK, move(x + now.look, .33, .62), size(.2, .4 * blink, .06));
+    const body = chain(rotY(now.turn), rotX(now.lean)), color = BLUE.map((v, i) => v + (LIGHT[i] - v) * now.glow);
+    bars.forEach((bar, i) => box(chain(body, move((i - 2) * .56, .05 + bar.y, 0), size(.34, bar.h * 1.2, .34)), color));
   }
   requestAnimationFrame(frame);
   return api;
