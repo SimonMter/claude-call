@@ -138,6 +138,7 @@ All of these are optional and go into `config.env`. Restart the server afterward
 | Option | Default | Meaning |
 | :- | :- | :- |
 | `AFK_SECONDS` | `120` | You count as away after this time |
+| `KEEP_AWAKE` | `1` | While Claude Code is open: no sleep, no screen timeout, no automatic lock. `0` turns this off |
 | `RING_SECONDS` | `45` | How long it rings |
 | `LANGUAGE` | detected | `de` or `en`, to fix the language |
 | `VOCABULARY` | | Names it should recognise, separated by commas |
@@ -163,6 +164,7 @@ Name and icons are built into the app, so run `android/build.sh` and install it 
 
 ## Privacy and safety
 
+- **Your PC stays unlocked while Claude Code is open**, and the screen stays on, unless you set `KEEP_AWAKE=0`. Lock it yourself when you leave it where others can reach it.
 - **What leaves your network:** speech is processed on your PC. Your words then go to Claude like anything you type into Claude Code. ntfy pushes contain only fixed wording.
 - **Who gets in:** the server listens on `127.0.0.1`. `tailscale serve` is the only way in from outside, and only your own login is accepted. Never use Tailscale Funnel with it.
 - **Your Tailscale account is the key.** Whoever controls it can talk to your Claude sessions, and those can run commands on your PC.

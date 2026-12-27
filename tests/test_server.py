@@ -4,6 +4,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -336,6 +337,36 @@ class Calls(unittest.TestCase):
         server.end_call("hung up")
         server.tick()
         self.assertEqual(server.call["pane"], "%2")
+
+
+class Awake(unittest.TestCase):
+    def test_holds_the_screen_and_puts_the_old_settings_back(self):
+        state = {"s": ["600", "600"], "dpms": True}
+        calls = []
+
+        def xset(*a):
+            calls.append(a)
+            if a == ("q",):
+                return (f"  timeout:  {state['s'][0]}    cycle:  {state['s'][1]}\n"
+                        "  Standby: 600    Suspend: 700    Off: 800\n"
+                        f"  DPMS is {'Enabled' if state['dpms'] else 'Disabled'}\n")
+            if a == ("s", "off"):
+                state["s"] = ["0", "600"]
+            elif a[0] == "s":
+                state["s"] = list(a[1:])
+            elif a[0] in ("+dpms", "-dpms"):
+                state["dpms"] = a[0] == "+dpms"
+            return ""
+
+        with mock.patch.object(server, "xset", xset), \
+                mock.patch.object(server, "AWAKE_FILE", Path(scratch.name) / "awake.json"):
+            server.hold_screen()
+            self.assertEqual(state, {"s": ["0", "600"], "dpms": False})
+            server.hold_screen()  # a second time must not remember the held state as the old one
+            server.release_screen()
+            self.assertEqual(state, {"s": ["600", "600"], "dpms": True})
+            self.assertIn(("dpms", "600", "700", "800"), calls)
+            self.assertFalse(server.AWAKE_FILE.exists())
 
 
 if __name__ == "__main__":

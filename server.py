@@ -10,6 +10,7 @@ import io
 import json
 import os
 import re
+import signal
 import subprocess
 import threading
 import time
@@ -571,6 +572,91 @@ def idle_seconds():
     return min(desktop_idle(), time.time() - last_typed())
 
 
+# ---------- staying awake ----------
+
+AWAKE_FILE = HOME / "awake.json"  # the screen settings to put back, also after a crash
+inhibitor = None
+
+
+def xset(*args):
+    env = {"DISPLAY": ":0", "XAUTHORITY": str(Path.home() / ".Xauthority"), **os.environ}
+    try:
+        r = subprocess.run(["xset", *args], capture_output=True, text=True, timeout=5, env=env)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return None if r.returncode else r.stdout
+
+
+def screen_settings():
+    """What the screen does when nobody touches the PC, or None without an X desktop."""
+    q = xset("q") or ""
+    saver = re.search(r"timeout:\s+(\d+)\s+cycle:\s+(\d+)", q)
+    dpms = re.search(r"Standby:\s+(\d+)\s+Suspend:\s+(\d+)\s+Off:\s+(\d+)", q)
+    if not saver:
+        return None
+    return {"saver": list(saver.groups()), "dpms": list(dpms.groups()) if dpms else None,
+            "dpms_on": "DPMS is Enabled" in q}
+
+
+def hold_screen():
+    """No blanking, so also no automatic lock. Repeated, as other programs may switch it on again."""
+    now = screen_settings()
+    if not now or (now["saver"][0] == "0" and not now["dpms_on"]):
+        return
+    if not AWAKE_FILE.exists():
+        AWAKE_FILE.write_text(json.dumps(now))
+    xset("s", "off")
+    xset("-dpms")
+
+
+def release_screen():
+    try:
+        old = json.loads(AWAKE_FILE.read_text())
+    except (OSError, ValueError):
+        return
+    if xset("s", *old["saver"]) is None:
+        return  # no desktop right now, try again later
+    if old["dpms"]:
+        xset("dpms", *old["dpms"])
+    xset("+dpms" if old["dpms_on"] else "-dpms")
+    AWAKE_FILE.unlink()
+
+
+def keep_awake(on):
+    """While Claude Code is open the PC must not sleep, or the phone cannot reach it."""
+    global inhibitor
+    if on:
+        if inhibitor is None or inhibitor.poll() is not None:
+            try:
+                inhibitor = subprocess.Popen(["systemd-inhibit", "--what=sleep:idle", "--who=voicebridge",
+                                              "--why=Claude Code is running", "--mode=block", "sleep", "infinity"],
+                                             start_new_session=True)
+                print("keeping the PC awake while Claude is open", flush=True)
+            except OSError as e:
+                print(f"cannot block sleep: {e}", flush=True)
+        hold_screen()
+    else:
+        if inhibitor:
+            # systemd-inhibit does not pass the signal on to its sleep, so both are stopped.
+            try:
+                os.killpg(inhibitor.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            inhibitor.wait(timeout=5)
+            inhibitor = None
+            print("Claude is closed, the PC may sleep again", flush=True)
+        release_screen()
+
+
+async def stay_awake():
+    while True:
+        try:
+            await asyncio.to_thread(lambda: keep_awake(CFG.get("KEEP_AWAKE", "1") != "0" and bool(claude_processes())))
+        except Exception as e:
+            print(f"keep awake: {type(e).__name__}: {e}", flush=True)
+        await asyncio.sleep(10)
+
+
 # ---------- calls ----------
 
 phones = set()  # one queue per connected phone app
@@ -997,7 +1083,9 @@ async def lifespan(_):
                 print(f"could not load {name}: {e}", flush=True)
     threading.Thread(target=warm, daemon=True).start()
     spawn(watch())
+    spawn(stay_awake())
     yield
+    keep_awake(False)
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
