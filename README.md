@@ -1,71 +1,178 @@
-# claude-call
+# Voicebridge
 
-Voicebridge: Claude Code calls your Android phone when it needs you. Self-hosted, reachable only over Tailscale.
+Claude Code calls your Android phone when it needs you. You talk, it answers, and the work goes on.
 
-Start `claude` as usual. If it asks something or finishes while you are away from the PC, the phone rings. Accept, hear what Claude said, speak, and the reply is typed into that session. The call goes on until you hang up. Several sessions can run at once and call one after another.
+Speech recognition and voices run on your own PC. The phone reaches it only through your private [Tailscale](https://tailscale.com) network.
 
-Claude can also ring on its own with `call-user "..."`, even if you are at the PC, and hang up with `call-user --bye "..."`.
+> **Unofficial hobby project.** Not made, endorsed or supported by Anthropic. "Claude" is Anthropic's trademark. Voicebridge was built for one setup (Debian 13, X11, an NVIDIA graphics card, Android) and has not been tested on others.
 
-You can call Claude too: the app lists the open sessions, each with a normal call and a side question. A side question goes through `/btw`, so it does not interrupt Claude or add to its conversation.
+## What it does
 
-You and Claude can speak German or English. The language is detected for every sentence.
+- **Claude calls you** when it asks something or finishes while you are away from the PC. The phone rings with a full call screen, locked or not.
+- **You call Claude.** The app lists your open Claude Code sessions, what each one is doing, and your recent calls.
+- **Side questions** go through `/btw`, so they do not interrupt Claude's work.
+- **Claude can decide to call**, for example when you say "call me when you're done", and it can hang up.
+- **Real conversation:** interrupt Claude by talking, mute yourself, and speak German or English. The language is detected each time.
+- **Ten voices**, five female and five male.
 
-You count as away after 120 seconds (`AFK_SECONDS`) without a key press or mouse move. There is no call if you typed in that terminal after Claude spoke, while Claude waits for its own subagents, or twice for the same message. If the app does not answer within 6 seconds, an ntfy alert is sent instead.
+## How it works
 
-## Layout
+```
+Claude Code in tmux ──hooks──> server.py on your PC <──Tailscale──> Android app
+                    <──types your reply──
+```
 
-This repo holds the source. `~/voicebridge` links to it and adds what is not in git: `.venv`, `models/` and `config.env` (contains the private ntfy topic).
+Claude Code hooks tell the server what Claude said. The server rings the app, reads the text aloud, turns your speech into text and types it into that session.
+
+You count as away after 120 seconds without a key press or mouse move. It does not ring if you typed in that terminal after Claude spoke, or twice for the same message.
+
+## Before you start
+
+You need:
+
+- Linux with systemd and Python 3 (tested with 3.13), `tmux`, `ffmpeg` and `curl`
+- An X11 desktop with `libXss` (Debian: `libxss1`). On Wayland the PC cannot tell whether you are there, so you may always count as away
+- [Claude Code](https://code.claude.com/docs) (tested with 2.1.358)
+- Tailscale on the PC and the phone, with MagicDNS and HTTPS certificates turned on
+- Android 12 or newer
+- To build the app: JDK 17, `zip`, and the Android SDK with platform 36 and build-tools 36.0.0
+- About 3 GB of disk space
+
+An NVIDIA graphics card is recommended. Recognition uses it if cuBLAS 12 is found, for example the copy that Ollama installs. Otherwise it runs on the processor, which is slower.
+
+## Setup
+
+**1. Install the server.** Run this in the folder of this repo:
+
+```bash
+mkdir -p ~/voicebridge/models/piper ~/.local/bin ~/.claude/skills ~/.config/systemd/user
+ln -s "$PWD"/{server.py,hook.sh,hook-prompt.sh,voicectl,claude-tmux,call-user,skill,voicebridge.service,static,android,requirements.txt} ~/voicebridge/
+ln -s ~/voicebridge/{voicectl,call-user} ~/.local/bin/
+ln -s ~/voicebridge/skill ~/.claude/skills/call-user
+cd ~/voicebridge
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+`~/.local/bin` must be in your `PATH`.
+
+**2. Download the speech models** (about 2 GB), still in `~/voicebridge`:
+
+```bash
+.venv/bin/python -c "from faster_whisper import download_model as d; d('large-v3-turbo', output_dir='models/whisper/large-v3-turbo')"
+.venv/bin/hf download Supertone/supertonic-3 --include 'onnx/*' 'voice_styles/*' config.json LICENSE --local-dir models/supertonic-3
+# Simpler voices, used only if the ones above are missing
+(cd models/piper && ../../.venv/bin/python -m piper_tts.download_voices en_US-lessac-medium de_DE-thorsten-medium)
+```
+
+**3. Create `~/voicebridge/config.env`:**
+
+```ini
+PUBLIC_HOST=my-pc.my-tailnet.ts.net
+TAILSCALE_USER=me@example.com
+```
+
+`PUBLIC_HOST` is the PC's full MagicDNS name, `TAILSCALE_USER` your Tailscale login. Only this login is let in.
+
+**4. Start it** and make it reachable in your tailnet:
+
+```bash
+cp voicebridge.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now voicebridge
+loginctl enable-linger    # also start at boot
+tailscale serve --bg 8765
+```
+
+**5. Connect Claude Code.** Merge this into `~/.claude/settings.json`. Keep what is already there:
+
+```json
+{
+  "hooks": {
+    "Stop": [{ "hooks": [{ "type": "command", "command": "$HOME/voicebridge/hook.sh", "async": true, "timeout": 10 }] }],
+    "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "$HOME/voicebridge/hook.sh", "async": true, "timeout": 10 }] }],
+    "Notification": [{ "matcher": "permission_prompt|idle_prompt|elicitation_dialog", "hooks": [{ "type": "command", "command": "$HOME/voicebridge/hook.sh", "async": true, "timeout": 10 }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "$HOME/voicebridge/hook-prompt.sh", "timeout": 5 }] }]
+  },
+  "permissions": {
+    "allow": ["Skill(call-user)", "Bash(call-user *)"]
+  }
+}
+```
+
+The `permissions` part is optional. It lets Claude call you without asking first.
+
+Then add this to `~/.bashrc` and open a new terminal, so that `claude` runs inside tmux:
+
+```bash
+claude() { "$HOME/voicebridge/claude-tmux" "$@"; }
+```
+
+**6. Build and install the app:**
+
+```bash
+~/voicebridge/android/build.sh
+```
+
+It looks for the SDK in `~/Android/Sdk`, or in `ANDROID_HOME`. On the phone, open `https://<PUBLIC_HOST>/voicebridge.apk`, install it, open it and allow what it asks for. Then try **Settings → Test call**.
+
+Keep `~/voicebridge/android.keystore` and `android.keystore.pass` private and safe. Updates must be signed with the same key.
+
+## Everyday use
+
+```bash
+claude                     # as usual, in any terminal
+command claude             # without tmux and calls
+call-user "Dinner?"        # ring the phone and print the spoken answer
+call-user --bye "Bye!"     # say goodbye and hang up
+voicectl status            # also: start, stop, call (test call)
+journalctl --user -u voicebridge
+```
+
+After changing `server.py`, run `voicectl stop && voicectl start`. This ends a call that is going on. The app loads changed pages by itself.
+
+## Options
+
+All of these are optional and go into `config.env`. Restart the server afterwards.
+
+| Option | Default | Meaning |
+| :- | :- | :- |
+| `AFK_SECONDS` | `120` | You count as away after this time |
+| `RING_SECONDS` | `45` | How long it rings |
+| `LANGUAGE` | detected | `de` or `en`, to fix the language |
+| `VOCABULARY` | | Names it should recognise, separated by commas |
+| `PAUSE_SECONDS` | `1.8` | Silence that ends your turn |
+| `SHORT_PAUSE_SECONDS` | `0.9` | The same after a complete sentence (graphics card only) |
+| `VOICE_SPEED` | `1.0` | Speaking speed |
+| `WHISPER_MODEL` | `large-v3-turbo` | Folder name in `models/whisper` |
+| `WHISPER_DEVICE` | | `cpu` leaves the graphics card alone |
+| `CUDA_LIBS` | | Folder with the cuBLAS 12 libraries |
+| `NTFY_TOPIC` | off | Sends a push through [ntfy](https://ntfy.sh) if the app does not respond. Use a long random name, because anyone who knows it can read along |
+| `NTFY_SERVER` | `https://ntfy.sh` | Your own ntfy server |
+| `NTFY_CLICK` | off | `1` adds a link to the push, which reveals your PC's name to the ntfy server |
+
+## Privacy and safety
+
+- **What leaves your network:** speech is processed on your PC. Your words then go to Claude like anything you type into Claude Code. ntfy pushes contain only fixed wording.
+- **Who gets in:** the server listens on `127.0.0.1`. `tailscale serve` is the only way in from outside, and only your own login is accepted. Never use Tailscale Funnel with it.
+- **Your Tailscale account is the key.** Whoever controls it can talk to your Claude sessions, and those can run commands on your PC.
+- **Permission prompts** are only answered with an explicit button, never by voice, and only if the prompt is still the one you were shown.
+- **Stored on the PC:** `calls.json` holds who called, when and for how long, but not what was said.
+- **It depends on Claude Code's screen layout and internal files.** An update can break replies or the activity display until this project is adjusted. If the screen is not recognised, nothing is typed.
+
+## Files
 
 | File | Purpose |
 | :- | :- |
-| `server.py` | FastAPI server on `127.0.0.1:8765` |
-| `static/` | Call screen (`/call`) and message page (`/`) |
-| `android/` | Android app that rings. `android/build.sh` builds it without Gradle |
-| `claude-tmux` | Runs `claude` inside tmux. `~/.bashrc` defines `claude` to use it |
-| `hook.sh` | Claude Code hook for `Stop`, `PermissionRequest` and `Notification` |
-| `call-user`, `skill/` | Lets Claude decide to call, and tells it when to. The spoken answer is printed for Claude |
-| `hook-prompt.sh` | Hook for `UserPromptSubmit`. Tells Claude when a prompt was spoken in a call |
-| `voicectl` | `start`, `stop`, `status`, `call` (test call) |
-| `voicebridge.service` | systemd user unit |
+| `server.py` | The server: calls, speech, terminal |
+| `static/` | The app's pages and the call screen |
+| `android/` | The Android app, built without Gradle |
+| `claude-tmux` | Runs `claude` inside tmux |
+| `hook.sh`, `hook-prompt.sh` | Claude Code hooks |
+| `call-user`, `skill/` | Let Claude call you, and tell it when to |
+| `voicectl`, `voicebridge.service` | Control the server |
+| `tests/` | `~/voicebridge/.venv/bin/python -m unittest discover tests` |
 
-## Use
+## License
 
-    claude            # in any terminal
-    command claude    # without tmux and calls
-    voicectl call     # test call
-    journalctl --user -u voicebridge
-
-After editing `server.py`, run `voicectl stop && voicectl start`.
-
-## Setup on a new PC
-
-    mkdir -p ~/voicebridge/models/piper
-    ln -s "$PWD"/{server.py,hook.sh,voicectl,claude-tmux,call-user,hook-prompt.sh,skill,voicebridge.service,static,android,requirements.txt} ~/voicebridge/
-    cd ~/voicebridge && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-    (cd models/piper && ../../.venv/bin/python -m piper_tts.download_voices en_US-lessac-medium de_DE-thorsten-medium)
-    # Natural voices (Supertonic 3, about 400 MB). Without them, Piper speaks.
-    .venv/bin/hf download Supertone/supertonic-3 --include 'onnx/*' 'voice_styles/*' config.json LICENSE --local-dir models/supertonic-3
-    .venv/bin/python -c "from faster_whisper import download_model as d; d('large-v3-turbo', output_dir='models/whisper/large-v3-turbo')"
-
-The app shows what each session is working on. This comes from Claude Code's own files (`~/.claude/sessions` and the conversation logs), whose format can change with an update. Then the app only shows "working" or "ready".
-
-Pick one of the ten voices in the app under Settings. The button in a call switches between your female and male favourite. The choice is stored in `voice.json`, the list of recent calls (who, when, how long) in `calls.json`.
-
-Then create `config.env`, copy the unit to `~/.config/systemd/user/`, run `systemctl --user enable --now voicebridge`, add the hooks to `~/.claude/settings.json`, add `claude() { "$HOME/voicebridge/claude-tmux" "$@"; }` to `~/.bashrc`, and run `tailscale serve --bg 8765`. For calls that Claude starts, link `call-user` into `~/.local/bin` and `skill` to `~/.claude/skills/call-user`. To start at boot, run `loginctl enable-linger`.
-
-For the app, run `android/build.sh` and open `https://<PUBLIC_HOST>/voicebridge.apk` on the phone. Keep `~/voicebridge/android.keystore` and its `.pass` file: updates must be signed with the same key.
-
-`config.env` needs `PUBLIC_HOST` (the PC's MagicDNS name), `TAILSCALE_USER` (your Tailscale login) and `NTFY_TOPIC` (long and random). Optional: `NTFY_SERVER`, `NTFY_CLICK`, `AFK_SECONDS`, `RING_SECONDS`, `LANGUAGE` (`de` or `en`, to skip detection), `VOCABULARY` (names it should know, separated by commas), `PAUSE_SECONDS` (silence that ends your turn, 1.8), `WHISPER_MODEL`, `WHISPER_DEVICE` (`cpu` to leave the GPU alone), `CUDA_LIBS`, `PIPER_VOICE`, `PIPER_VOICE_DE`.
-
-Speech recognition runs on an NVIDIA GPU if cuBLAS 12 is found, for example the copy that Ollama installs, and on the CPU otherwise. It frees the graphics memory after 10 minutes without a call.
-
-## Safety
-
-- The server listens on loopback. `tailscale serve` is the only way in, and only your own Tailscale login is accepted.
-- Alerts contain fixed wording, never what Claude said.
-- Permission prompts are answered only with an explicit button, and only if the prompt on screen is still the one you were shown. Dictated text is refused there.
-- Nothing is typed unless Claude's input box or a question's free-text option is on screen. This relies on Claude Code's screen layout, so an update could make replies be refused until `parse_screen` is adjusted.
-
-## Tests
-
-    ~/voicebridge/.venv/bin/python -m unittest discover tests
+[MIT](LICENSE). The models and libraries are installed separately and have their own licenses. Among them, [Supertonic 3](https://huggingface.co/Supertone/supertonic-3) uses OpenRAIL-M, which restricts some uses, and Piper uses GPL-3.0.
