@@ -40,12 +40,12 @@ function finish(text) {
 
 // ---- speaking ----
 // How loud Claude is on this phone. Above 100%, quiet parts are raised and the peaks rounded off.
-const loudness = () => Number(localStorage.getItem('volume') || 2);
+const loudness = () => Number(localStorage.getItem('gain') || 1);
 let speaker = null;  // everything Claude says goes through this
 function output() {
   if (speaker) return speaker;
   const curve = Float32Array.from({ length: 4097 }, (_, i) => {
-    const x = (i - 2048) / 512, size = Math.abs(x);  // the slider goes up to 4
+    const x = (i - 2048) / 512, size = Math.abs(x);  // up to 4, more than the slider
     return size > .6 ? Math.sign(x) * (.6 + .39 * Math.tanh((size - .6) / .39)) : x;
   });
   const shaper = ctx.createWaveShaper(); shaper.curve = curve; shaper.oversample = '2x'; shaper.connect(ctx.destination);
@@ -461,6 +461,7 @@ async function accept() {
   $('incoming').hidden = true; $('ongoing').hidden = false;
   fetch('/voice', { signal: limit(10) }).then(r => r.json()).then(v => showVoice(v.voice)).catch(() => {});
   connected = true;
+  useSpeaker();
   setPhase('idle', 'Connected');
   poll();
 }
@@ -479,10 +480,20 @@ $('talk').onclick = () => {
 const showLoudness = () => { $('loud-value').textContent = `${Math.round(loudness() * 100)}%`; };
 $('volume').value = loudness(); showLoudness();
 $('volume').oninput = () => {
-  localStorage.setItem('volume', $('volume').value);
+  localStorage.setItem('gain', $('volume').value);
   speaker?.gain.setTargetAtTime(loudness() / 4, ctx.currentTime, .05);
   showLoudness();
 };
+// The loudspeaker needs the app; a browser decides this by itself.
+let speakerOn = false;
+function useSpeaker() {
+  if (!phone?.speaker) return;
+  speakerOn = phone.speaker(localStorage.getItem('speaker') || '');
+  $('speaker').hidden = false;
+  $('speaker').setAttribute('aria-pressed', speakerOn);
+  Object.assign(echo, { ratio: 0, learned: 0, out: [], loud: [] });  // the echo is different now
+}
+$('speaker').onclick = () => { localStorage.setItem('speaker', speakerOn ? 'off' : 'on'); useSpeaker(); };
 const showVoice = v => { $('voice').lastElementChild.textContent = v[0] === 'F' ? 'Male voice' : 'Female voice'; };
 $('voice').onclick = async () => {
   $('voice').disabled = true;

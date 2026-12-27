@@ -120,7 +120,7 @@ Keep `~/voicebridge/android.keystore` and `android.keystore.pass` private and sa
 
 ## Volume
 
-The call screen has a volume slider, from 50% to 400%. The phone remembers it.
+The app plays calls on the loudspeaker, unless a headset is connected. The **Speaker** button switches back to the earpiece. Next to it is a volume slider, from 50% to 250%; above 100% the sound gets a little rougher. The phone remembers both.
 
 ## Everyday use
 
@@ -150,7 +150,7 @@ All of these are optional and go into `config.env`. Restart the server afterward
 | `PAUSE_SECONDS` | `1.8` | Silence that ends your turn |
 | `SHORT_PAUSE_SECONDS` | `0.9` | The same after a complete sentence (graphics card only) |
 | `VOICE_SPEED` | `1.0` | Speaking speed |
-| `VOICE_LOUDNESS` | `0.3` | How loud the natural voices are. `0.16` is soft, above `0.35` starts to sound pressed |
+| `VOICE_LOUDNESS` | `0.22` | How loud the natural voices are. `0.16` is soft, above `0.35` starts to sound pressed |
 | `WHISPER_MODEL` | `large-v3-turbo` | Folder name in `models/whisper` |
 | `WHISPER_DEVICE` | | `cpu` leaves the graphics card alone |
 | `CUDA_LIBS` | | Folder with the cuBLAS 12 libraries |
