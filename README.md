@@ -118,6 +118,10 @@ It looks for the SDK in `~/Android/Sdk`, or in `ANDROID_HOME`. On the phone, ope
 
 Keep `~/voicebridge/android.keystore` and `android.keystore.pass` private and safe. Updates must be signed with the same key.
 
+## Volume
+
+The call screen has a volume slider, from 50% to 400%. The phone remembers it.
+
 ## Everyday use
 
 ```bash

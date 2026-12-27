@@ -39,6 +39,19 @@ function finish(text) {
 }
 
 // ---- speaking ----
+// How loud Claude is on this phone. Above 100%, quiet parts are raised and the peaks rounded off.
+const loudness = () => Number(localStorage.getItem('volume') || 2);
+let speaker = null;  // everything Claude says goes through this
+function output() {
+  if (speaker) return speaker;
+  const curve = Float32Array.from({ length: 4097 }, (_, i) => {
+    const x = (i - 2048) / 512, size = Math.abs(x);  // the slider goes up to 4
+    return size > .6 ? Math.sign(x) * (.6 + .39 * Math.tanh((size - .6) / .39)) : x;
+  });
+  const shaper = ctx.createWaveShaper(); shaper.curve = curve; shaper.oversample = '2x'; shaper.connect(ctx.destination);
+  speaker = ctx.createGain(); speaker.gain.value = loudness() / 4; speaker.connect(shaper);
+  return speaker;
+}
 function stopSpeech() { if (source) { source.onended = null; try { source.stop(); } catch {} source = null; } }
 
 function meter(node) {
@@ -76,7 +89,7 @@ async function reassure() {
     const audio = await part({ greeting: true, text }, 0, () => phase === 'working' || phase === 'waiting');
     if (source || !audio || (phase !== 'working' && phase !== 'waiting')) return;
     const mine = source = ctx.createBufferSource();
-    mine.buffer = audio; mine.connect(ctx.destination);
+    mine.buffer = audio; mine.connect(output());
     mine.onended = () => { if (source === mine) source = null; };
     mine.start();
   } catch {}
@@ -104,10 +117,10 @@ async function speak(message, first = 0) {
       next = part(message, n, current);
       next.catch(() => {});  // handled when it is awaited
       const mine = source = ctx.createBufferSource();
-      if (!volume) { volume = ctx.createGain(); volume.connect(ctx.destination); }
+      if (!volume) { volume = ctx.createGain(); volume.connect(output()); }
       mine.buffer = audio; mine.connect(volume);
       const level = meter(mine);
-      partNow = n - 1; outLevel = () => level() / 5;
+      partNow = n - 1; outLevel = () => level() / 5 * loudness();  // the echo grows with the volume
       const ended = new Promise(done => { mine.onended = done; });
       mine.start();
       (function loop() { if (source === mine) { Character.level = level(); requestAnimationFrame(loop); } })();
@@ -462,6 +475,13 @@ $('talk').onclick = () => {
   if (phase === 'starting') return;
   if (muted) setMute(false);
   clearTimeout(sending); silent = 0; listen();
+};
+const showLoudness = () => { $('loud-value').textContent = `${Math.round(loudness() * 100)}%`; };
+$('volume').value = loudness(); showLoudness();
+$('volume').oninput = () => {
+  localStorage.setItem('volume', $('volume').value);
+  speaker?.gain.setTargetAtTime(loudness() / 4, ctx.currentTime, .05);
+  showLoudness();
 };
 const showVoice = v => { $('voice').lastElementChild.textContent = v[0] === 'F' ? 'Male voice' : 'Female voice'; };
 $('voice').onclick = async () => {
