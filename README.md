@@ -24,7 +24,7 @@ Claude Code in tmux ──hooks──> server.py on your PC <──Tailscale─�
 
 Claude Code hooks tell the server what Claude said. The server rings the app, reads the text aloud, turns your speech into text and types it into that session.
 
-You count as away after 120 seconds without a key press or mouse move. It does not ring if you typed in that terminal after Claude spoke, or twice for the same message.
+You count as away after 120 seconds without a key press or mouse move. It does not ring if you typed in that terminal after Claude spoke, and never for a call you declined. If you do not pick up, it rings once more after three minutes. After that the message is left in the app, with a missed call notification, and calling back starts with it.
 
 ## Before you start
 
@@ -140,11 +140,13 @@ All of these are optional and go into `config.env`. Restart the server afterward
 | `AFK_SECONDS` | `120` | You count as away after this time |
 | `KEEP_AWAKE` | `1` | While Claude Code is open: no sleep, no screen timeout, no automatic lock. `0` turns this off |
 | `RING_SECONDS` | `45` | How long it rings |
+| `RETRY_SECONDS` | `180` | Wait before ringing a second time. `0` rings only once |
 | `LANGUAGE` | detected | `de` or `en`, to fix the language |
 | `VOCABULARY` | | Names it should recognise, separated by commas |
 | `PAUSE_SECONDS` | `1.8` | Silence that ends your turn |
 | `SHORT_PAUSE_SECONDS` | `0.9` | The same after a complete sentence (graphics card only) |
 | `VOICE_SPEED` | `1.0` | Speaking speed |
+| `VOICE_LOUDNESS` | `0.3` | How loud the natural voices are. `0.16` is soft, above `0.35` starts to sound pressed |
 | `WHISPER_MODEL` | `large-v3-turbo` | Folder name in `models/whisper` |
 | `WHISPER_DEVICE` | | `cpu` leaves the graphics card alone |
 | `CUDA_LIBS` | | Folder with the cuBLAS 12 libraries |

@@ -21,7 +21,7 @@ except (KeyError, ValueError, OSError):
     WHO["cwd"] = os.getcwd()
 RESULTS = {
     "declined": "The user declined the call.",
-    "missed": "The user did not pick up.",
+    "missed": "The user did not pick up, also not when the phone rang again. Your message is left on their phone for them to call back.",
     "hung up": "The user picked up, then hung up without answering.",
     "connection lost": "The call was cut off before the user answered.",
 }

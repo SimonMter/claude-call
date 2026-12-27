@@ -44,6 +44,8 @@ def load_config():
 CFG = load_config()
 AFK_SECONDS = float(CFG.get("AFK_SECONDS", "120"))
 RING_SECONDS = float(CFG.get("RING_SECONDS", "45"))
+RETRY_SECONDS = float(CFG.get("RETRY_SECONDS", "180"))  # 0: never ring a second time
+LOUDNESS = float(CFG.get("VOICE_LOUDNESS", "0.3"))
 TMUX = [CFG.get("TMUX_BIN", "tmux")] + (["-L", CFG["TMUX_SOCKET"]] if CFG.get("TMUX_SOCKET") else [])
 ALLOWED_HOSTS = {"127.0.0.1", "localhost"} | {h for h in [CFG.get("PUBLIC_HOST")] if h}
 ALLOWED_USER = CFG.get("TAILSCALE_USER", "")
@@ -506,7 +508,7 @@ async def push(kind):
     if not topic:
         return
     # Only this fixed wording leaves the tailnet, never what Claude said.
-    body = "Claude needs a decision" if kind == "choice" else "Claude is waiting for your reply"
+    body = {"choice": "Claude needs a decision", "left": "Claude left you a message"}.get(kind, "Claude is waiting for your reply")
     headers = {"Title": "Voicebridge", "Priority": "high", "Tags": "speech_balloon"}
     if CFG.get("NTFY_CLICK") == "1" and CFG.get("PUBLIC_HOST"):
         headers["Click"] = f"https://{CFG['PUBLIC_HOST']}/"
@@ -720,6 +722,25 @@ def start_call(message):
     tell_phones(ring_event())
 
 
+to_push = []  # kinds of push notifications that the watcher still has to send
+
+
+def not_reached(m):
+    """A ring that nobody answered. True if it will ring again, else the message is left for later."""
+    if m["pane"] == TEST:
+        return False
+    if RETRY_SECONDS and "retry_at" not in m:
+        m.update(retry_at=time.time() + RETRY_SECONDS, called=False)
+        return True
+    hushed.add(m["pane"])  # what Claude writes next is no reason to ring a third time
+    m.update(left=m["text"], called=True)
+    if asking(m):
+        m["ask"]["status"] = "missed"
+    m["answered"] = False  # calling back starts with it
+    to_push.append("left")
+    return False
+
+
 def end_call(why):
     global call
     if call:
@@ -733,7 +754,9 @@ def end_call(why):
             m["answered"] = True
             if m["next"]:  # what Claude wrote while it was saying goodbye
                 m = store(m["pane"], *m["next"], quiet=True)
-        if m:
+        if m and why == "missed":
+            not_reached(m)
+        elif m:
             m["called"] = True  # it was heard or turned down, so it is no reason to ring again
             if asking(m):
                 m["ask"]["status"], m["answered"] = why, True
@@ -791,10 +814,12 @@ def tick():
         waiting = sorted((m for m in list(messages.values()) if not m["answered"] and not m["called"]), key=lambda m: m["time"])
         for m in waiting:
             settle(m)
+            if m["answered"] or now < m.get("retry_at", 0):
+                continue
             if asking(m):
                 start_call(m)
                 break
-            if m["answered"] or now - m["time"] < 3 or idle_seconds() < AFK_SECONDS:
+            if now - m["time"] < 3 or idle_seconds() < AFK_SECONDS:
                 continue
             start_call(m)
             break
@@ -806,6 +831,8 @@ async def watch():
         try:
             if await asyncio.to_thread(tick) and call:
                 spawn(push(messages[call["pane"]]["kind"]))
+            while to_push:
+                spawn(push(to_push.pop()))
         except Exception as e:
             print(f"watcher: {type(e).__name__}: {e}", flush=True)
         await asyncio.sleep(2)
@@ -967,6 +994,13 @@ def in_parts(text, first=120, size=280):
 tts_lock = threading.Lock()
 
 
+def louder(sound):
+    """Rounds off the peaks that would not fit, so that the rest can be loud."""
+    knee, room = 0.6, 0.37
+    size = np.abs(sound)
+    return np.sign(sound) * np.where(size > knee, knee + room * np.tanh((size - knee) / room), size)
+
+
 def synthesize(text, language, voice):
     buf = io.BytesIO()
     natural = model("supertonic")
@@ -976,7 +1010,7 @@ def synthesize(text, language, voice):
             sound = np.ravel(sound)
             loud = sound[np.abs(sound) > 0.01]
             if len(loud):  # the voices are quiet and differ in volume
-                sound = sound * min(0.16 / np.sqrt(np.mean(loud ** 2)), 0.95 / np.abs(sound).max())
+                sound = louder(sound * (LOUDNESS / np.sqrt(np.mean(loud ** 2))))
             w.setnchannels(1)
             w.setsampwidth(2)
             w.setframerate(natural.sample_rate)
@@ -1179,7 +1213,12 @@ async def notify(request: Request):
         last["next"] = (*result, event.get("session_id"), event.get("cwd") or "")
         return {"stored": True}
     quiet = resumes or (pane in hushed and result[0] == "reply")
-    store(pane, *result, event.get("session_id"), event.get("cwd") or "", quiet=quiet)
+    left = last.get("left") if last and not last["answered"] and result[0] == "reply" else None
+    if left:  # the message left for the user stays in front of what Claude wrote since
+        result = (result[0], f"{left}\n\n{result[1]}")
+    m = store(pane, *result, event.get("session_id"), event.get("cwd") or "", quiet=quiet)
+    if left:
+        m["left"] = left
     return {"stored": True}
 
 

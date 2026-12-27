@@ -35,4 +35,5 @@ The phone rings at once, wherever the user is. Your text is read aloud, the user
 - To end the call, run `call-user --bye 'All right, talk to you later!'`. Do this when the user says goodbye, or when everything is settled and nothing is left to say. Without a goodbye from either side the line stays open, so the user can add something.
 - The answer is a speech transcript, so expect small mistakes. If something important is unclear, ask again.
 - The answer does not replace permission prompts. Those still appear as usual.
+- If the user does not pick up, the phone rings once more a few minutes later, and the command waits for that. After that your message is left on their phone, and they can call back.
 - If the user declined or did not pick up, do not call again about the same thing. Carry on with what is safe, or stop and write down the question.

@@ -379,5 +379,52 @@ class Diary(unittest.TestCase):
         self.assertEqual(len(printed[1]), len("phone: ") + 200)
 
 
+class NotReached(unittest.TestCase):
+    def setUp(self):
+        server.messages.clear()
+        server.hushed.clear()
+        server.to_push.clear()
+        self.patches = [mock.patch.object(server, "warm_up"), mock.patch.object(server, "RETRY_SECONDS", 180)]
+        for p in self.patches:
+            p.start()
+        self.m = server.store("%9", "reply", "Should I go on?", None)
+        self.m["ask"] = {"status": "waiting", "reply": None, "polled": server.time.time()}
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        server.call = None
+
+    def ring(self, why):
+        server.start_call(self.m)
+        server.end_call(why)
+
+    def test_rings_twice_then_leaves_the_message(self):
+        self.ring("missed")
+        self.assertEqual(self.m["ask"]["status"], "waiting")
+        self.assertFalse(self.m["called"])
+        server.tick()  # too early for the second ring
+        self.assertIsNone(server.call)
+        self.m["retry_at"] = 0
+        server.tick()
+        self.assertEqual(server.call["pane"], "%9")
+        server.end_call("missed")
+        self.assertEqual((self.m["ask"]["status"], self.m["answered"], self.m["called"]), ("missed", False, True))
+        self.assertIn("%9", server.hushed)
+        self.assertEqual(server.to_push, ["left"])
+
+    def test_a_declined_call_does_not_ring_again(self):
+        self.ring("declined")
+        self.assertEqual((self.m["ask"]["status"], self.m["answered"]), ("declined", True))
+        self.assertNotIn("retry_at", self.m)
+
+
+class Loudness(unittest.TestCase):
+    def test_peaks_stay_in_range(self):
+        out = server.louder(server.np.array([-3.0, -0.5, 0.0, 0.5, 3.0]))
+        self.assertLess(abs(out).max(), 0.98)
+        self.assertEqual(list(out[1:4]), [-0.5, 0.0, 0.5])
+
+
 if __name__ == "__main__":
     unittest.main()
